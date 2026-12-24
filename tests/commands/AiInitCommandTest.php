@@ -64,7 +64,7 @@ class AiInitCommandTest extends TestCase
             ->with('ai', [
                 'provider' => 'openai',
                 'api_key' => 'test-key',
-                'model' => 'gpt-5',
+                'model' => 'gpt-6.2-sol',
                 'base_url' => 'https://api.openai.com',
             ]);
         $app = $this->newApp($cmd);
@@ -115,7 +115,7 @@ class AiInitCommandTest extends TestCase
             ->with('ai', [
                 'provider' => 'claude',
                 'api_key' => 'claude-key',
-                'model' => 'claude-sonnet-4-5',
+                'model' => 'claude-sonnet-5-6',
                 'base_url' => 'https://api.anthropic.com',
             ]);
         $app = $this->newApp($cmd);

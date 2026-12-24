@@ -373,4 +373,154 @@ class AiGenerateInstructionsCommandTest extends TestCase
         $this->assertFileExists($this->baseDir . 'AGENTS.md');
         $this->assertFileDoesNotExist($this->baseDir . '.github/copilot-instructions.md');
     }
+
+    /**
+     * Build a mocked command whose callLlmApi returns the given responses in order.
+     *
+     * @param array<int,string|false> $responses
+     * @param array<int,string>       $sentBodies filled with each request body sent
+     *
+     * @return AiGenerateInstructionsCommand
+     */
+    protected function mockCommandWithResponses(array $responses, array &$sentBodies, string $model = 'gpt-6.2-sol')
+    {
+        $cmd = $this->getMockBuilder(AiGenerateInstructionsCommand::class)
+            ->setConstructorArgs([
+                [
+                    'runway' => [
+                        'ai' => [
+                            'api_key' => 'key',
+                            'model' => $model,
+                            'base_url' => 'https://api.openai.com',
+                        ]
+                    ]
+                ]
+            ])
+            ->onlyMethods(['callLlmApi'])
+            ->getMock();
+        $this->setProjectRoot($cmd, $this->baseDir);
+        $cmd->expects($this->exactly(count($responses)))
+            ->method('callLlmApi')
+            ->willReturnCallback(function ($baseUrl, $headers, $jsonData) use (&$responses, &$sentBodies) {
+                $sentBodies[] = $jsonData;
+                return array_shift($responses);
+            });
+        return $cmd;
+    }
+
+    public function testRetriesWithoutTemperatureWhenRejectedByParam()
+    {
+        $this->setInput($this->defaultAnswers());
+        $sent = [];
+        $cmd = $this->mockCommandWithResponses([
+            json_encode([
+                'error' => [
+                    'message' => "Unsupported value: 'temperature' does not support 0.2 with this model.",
+                    'type' => 'invalid_request_error',
+                    'param' => 'temperature',
+                    'code' => 'unsupported_value',
+                ]
+            ]),
+            json_encode([
+                'choices' => [
+                    ['message' => ['content' => "# Retried\n\nDone."]]
+                ]
+            ]),
+        ], $sent);
+        $app = $this->newApp($cmd);
+        $result = $app->handle(['runway', 'ai:generate-instructions']);
+        $this->assertSame(0, $result);
+        $this->assertCount(2, $sent);
+        $first = json_decode($sent[0], true);
+        $second = json_decode($sent[1], true);
+        $this->assertSame(0.2, $first['temperature']);
+        $this->assertArrayNotHasKey('temperature', $second);
+        $this->assertSame($first['messages'], $second['messages']);
+        $this->assertSame($first['model'], $second['model']);
+        $this->assertSame("# Retried\n\nDone.", file_get_contents($this->baseDir . 'AGENTS.md'));
+    }
+
+    public function testRetriesWithoutTemperatureWhenRejectedByMessageOnly()
+    {
+        $this->setInput($this->defaultAnswers());
+        $sent = [];
+        $cmd = $this->mockCommandWithResponses([
+            json_encode([
+                'type' => 'error',
+                'error' => [
+                    'type' => 'invalid_request_error',
+                    'message' => '`temperature` is deprecated for this model.',
+                ]
+            ]),
+            json_encode([
+                'choices' => [
+                    ['message' => ['content' => "# Claude retried"]]
+                ]
+            ]),
+        ], $sent, 'claude-sonnet-5-6');
+        $app = $this->newApp($cmd);
+        $result = $app->handle(['runway', 'ai:generate-instructions']);
+        $this->assertSame(0, $result);
+        $this->assertCount(2, $sent);
+        $this->assertArrayNotHasKey('temperature', json_decode($sent[1], true));
+        $this->assertSame("# Claude retried", file_get_contents($this->baseDir . 'AGENTS.md'));
+    }
+
+    public function testDoesNotRetryOnUnrelatedApiError()
+    {
+        $this->setInput($this->defaultAnswers());
+        $sent = [];
+        $cmd = $this->mockCommandWithResponses([
+            json_encode([
+                'error' => [
+                    'message' => 'Incorrect API key provided.',
+                    'type' => 'invalid_request_error',
+                    'code' => 'invalid_api_key',
+                ]
+            ]),
+        ], $sent);
+        $app = $this->newApp($cmd);
+        $result = $app->handle(['runway', 'ai:generate-instructions']);
+        $this->assertSame(1, $result);
+        $this->assertCount(1, $sent);
+        $this->assertFileDoesNotExist($this->baseDir . 'AGENTS.md');
+    }
+
+    public function testRetryRequestFailureReturnsError()
+    {
+        $this->setInput($this->defaultAnswers());
+        $sent = [];
+        $cmd = $this->mockCommandWithResponses([
+            json_encode([
+                'error' => [
+                    'message' => "Unsupported parameter: 'temperature' is not supported with this model.",
+                    'param' => 'temperature',
+                ]
+            ]),
+            false,
+        ], $sent);
+        $app = $this->newApp($cmd);
+        $result = $app->handle(['runway', 'ai:generate-instructions']);
+        $this->assertSame(1, $result);
+        $this->assertCount(2, $sent);
+        $this->assertFileDoesNotExist($this->baseDir . 'AGENTS.md');
+    }
+
+    public function testSuccessfulResponseSendsTemperatureOnce()
+    {
+        $this->setInput($this->defaultAnswers());
+        $sent = [];
+        $cmd = $this->mockCommandWithResponses([
+            json_encode([
+                'choices' => [
+                    ['message' => ['content' => "# Once"]]
+                ]
+            ]),
+        ], $sent, 'gpt-4o');
+        $app = $this->newApp($cmd);
+        $result = $app->handle(['runway', 'ai:generate-instructions']);
+        $this->assertSame(0, $result);
+        $this->assertCount(1, $sent);
+        $this->assertSame(0.2, json_decode($sent[0], true)['temperature']);
+    }
 }

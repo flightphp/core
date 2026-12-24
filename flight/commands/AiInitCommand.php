@@ -70,18 +70,18 @@ class AiInitCommand extends AbstractBaseCommand
         // Validate model input
         switch ($api) {
             case 'openai':
-                $defaultModel = 'gpt-5';
+                $defaultModel = 'gpt-6.2-sol';
                 break;
             case 'grok':
                 $defaultModel = 'grok-4.1-fast-non-reasoning';
                 break;
             case 'claude':
-                $defaultModel = 'claude-sonnet-4-5';
+                $defaultModel = 'claude-sonnet-5-6';
                 break;
         }
 
         $model = trim($io->prompt(
-            'Enter the model name you want to use (e.g. gpt-5, claude-sonnet-4-5, etc)',
+            'Enter the model name you want to use (e.g. gpt-6.2-sol, claude-sonnet-5-6, etc)',
             $defaultModel
         ));
 
