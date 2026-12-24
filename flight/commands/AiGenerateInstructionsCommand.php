@@ -82,6 +82,19 @@ class AiGenerateInstructionsCommand extends AbstractBaseCommand
             return 1;
         }
         $response = json_decode($result, true);
+
+        // Newer models (e.g. Claude 4.7+ and GPT-6.2) reject a non-default temperature.
+        // Only when the API specifically rejects temperature, retry once without it so
+        // providers and models that accept it keep the exact same request as before.
+        if ($this->isTemperatureRejected($response) === true) {
+            unset($data['temperature']);
+            $result = $this->callLlmApi($creds['base_url'], $headers, json_encode($data), $io);
+            if ($result === false) {
+                return 1;
+            }
+            $response = json_decode($result, true);
+        }
+
         $instructions = $response['choices'][0]['message']['content'] ?? '';
         if (!$instructions) {
             $io->error('No instructions returned from LLM.', true);
@@ -225,6 +238,30 @@ EOT;
         }
 
         return '';
+    }
+
+    /**
+     * Check whether an LLM API error response says temperature was rejected
+     *
+     * @param mixed $response Decoded JSON response
+     *
+     * @return bool
+     */
+    protected function isTemperatureRejected($response): bool
+    {
+        if (is_array($response) === false || isset($response['error']) === false) {
+            return false;
+        }
+
+        $error = $response['error'];
+        if (is_array($error) === true) {
+            if (isset($error['param']) && $error['param'] === 'temperature') {
+                return true;
+            }
+            $error = $error['message'] ?? '';
+        }
+
+        return is_string($error) === true && stripos($error, 'temperature') !== false;
     }
 
     /**
