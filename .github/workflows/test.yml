@@ -7,9 +7,14 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                php: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5']
+                php: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5', '8.6']
                 os: [ubuntu-latest, windows-latest, macos-latest]
         runs-on: ${{ matrix.os }}
+        env:
+            # Composer blocks nette/php-generator <4.2.5 because of GHSA-mp5c-9gfw-hcpj (pulled in by
+            # flightphp/runway as a dev dependency), but 4.2.5 requires PHP 8.1+. That leaves PHP 7.4
+            # and 8.0 with nothing installable, so only those jobs skip Composer's security blocking.
+            COMPOSER_NO_BLOCKING: ${{ (matrix.php == '7.4' || matrix.php == '8.0') && '1' || '0' }}
         steps:
             - name: 📂 Checkout repository
               uses: actions/checkout@v6
