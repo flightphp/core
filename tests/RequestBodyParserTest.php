@@ -152,6 +152,34 @@ class RequestBodyParserTest extends TestCase
         fclose($tmpfile);
     }
 
+    public function testParseMultipartFormDataWithFileContentTypeParameters(): void
+    {
+        $boundary = 'boundary123456789';
+        $fields = ['title' => 'Test Document'];
+        $files = [
+            'file' => [
+                'filename' => 'file.txt',
+                'type' => 'text/plain; charset=UTF-8',
+                'content' => 'This is test file content'
+            ]
+        ];
+
+        $body = $this->createMultipartBody($boundary, $fields, $files);
+        $config = $this->createRequestConfig('PUT', "multipart/form-data; boundary={$boundary}", $body, $tmpfile);
+        $request = new Request($config);
+
+        $this->assertEquals(['title' => 'Test Document'], $request->data->getData());
+        $this->assertSame('text/plain', $request->files->getData()['file']['type']);
+
+        $file = $request->getUploadedFiles()['file'];
+        $this->assertEquals('file.txt', $file->getClientFilename());
+        $this->assertEquals('text/plain', $file->getClientMediaType());
+        $this->assertEquals(strlen('This is test file content'), $file->getSize());
+        $this->assertEquals(UPLOAD_ERR_OK, $file->getError());
+
+        fclose($tmpfile);
+    }
+
     public function testParseMultipartFormDataWithQuotedBoundary(): void
     {
         $boundary = 'boundary123456789';
