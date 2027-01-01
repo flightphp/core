@@ -125,6 +125,14 @@ class Engine
     /** If the request has been handled or not. */
     protected bool $requestHandled = false;
 
+    /**
+     * View variables that were set before the first start(), restored before each later start().
+     * Null until the first start(), or when the view does not keep its variables in a way we can read.
+     *
+     * @var array<string, mixed>|null
+     */
+    protected ?array $startupViewVars = null;
+
     public function __construct()
     {
         $this->loader = new Loader();
@@ -169,6 +177,7 @@ class Engine
         $self = $this;
 
         if ($initialized) {
+            $this->startupViewVars = null;
             $this->vars = [];
             $this->loader->reset();
             $this->dispatcher->reset();
@@ -176,6 +185,12 @@ class Engine
 
         // Add this class to Dispatcher
         $this->dispatcher->setEngine($this);
+
+        // Runs before any before('start') filters the app adds, so variables those set for the
+        // current request are kept. See GHSA-2ff3-x8x4-j9r6.
+        $this->before('start', function () use ($self) {
+            $self->syncViewVarsForStart();
+        });
 
         // Register default components
         $this->map('eventDispatcher', function () {
@@ -207,6 +222,7 @@ class Engine
         $this->set('flight.content_length', true);
         $this->set('flight.v2.output_buffering', false);
         $this->set('flight.allow_method_override', true);
+        $this->set('flight.method_override_post_only', false);
 
         // Startup configuration
         $this->before('start', function () use ($self) {
@@ -229,12 +245,28 @@ class Engine
             // Assign the static on the class first — do not call request() before this,
             // or Request's constructor caches the method while the flag is still the default (true).
             Request::$allowMethodOverride = (bool) $self->get('flight.allow_method_override');
+            Request::$methodOverridePostOnly = (bool) $self->get('flight.method_override_post_only');
 
             // If a Request was already built earlier (common: apps touch request() before start)
             // while override was still enabled, refresh the cached verb when override is off
             // and an override input is present. When no override input exists, leave any
             // intentional manual method assignment alone.
             if (Request::$allowMethodOverride === false) {
+                $hasOverrideInput = Request::getVar('HTTP_X_HTTP_METHOD_OVERRIDE') !== ''
+                    || isset($_REQUEST['_method']);
+                if ($hasOverrideInput === true) {
+                    $request = $self->request();
+                    $request->method = Request::getMethod();
+                }
+            }
+
+            // Same idea when override is only honored for POST: a Request built before start()
+            // may have cached an overridden verb for a GET, so refresh it from the real method.
+            if (
+                Request::$allowMethodOverride === true
+                && Request::$methodOverridePostOnly === true
+                && strtoupper(Request::getVar('REQUEST_METHOD', 'GET')) !== 'POST'
+            ) {
                 $hasOverrideInput = Request::getVar('HTTP_X_HTTP_METHOD_OVERRIDE') !== ''
                     || isset($_REQUEST['_method']);
                 if ($hasOverrideInput === true) {
@@ -552,6 +584,121 @@ class Engine
     ////////////////////////
     // Extensible Methods //
     ////////////////////////
+    /**
+     * Keeps view variables from one request leaking into the next when start() runs more than
+     * once in the same process (tests, Swoole, Workerman and other long-lived workers).
+     *
+     * The first start() remembers the view variables set before it. Later start() calls put
+     * those back, dropping anything a previous request added. Single-request apps only ever
+     * reach the first start(), so nothing changes for them.
+     *
+     * @return void
+     */
+    protected function syncViewVarsForStart(): void
+    {
+        // Only touch a view that already exists, or that uses the default View class.
+        // A custom view class is left alone until the app creates it.
+        $view = $this->loader->getInstance('view');
+        if ($view === null) {
+            $registered = $this->loader->get('view');
+            if ($registered === null || $registered[0] !== View::class) {
+                // A custom view the app has not created yet has no startup variables.
+                if ($this->requestHandled === false) {
+                    $this->startupViewVars = [];
+                }
+                return;
+            }
+            $view = $this->view();
+        }
+
+        if (is_object($view) === false) {
+            return;
+        }
+
+        if ($this->requestHandled === false) {
+            $this->startupViewVars = $this->readViewVars($view);
+            return;
+        }
+
+        if ($this->startupViewVars === null) {
+            // Custom view first created during an earlier request: nothing was set before start().
+            $this->startupViewVars = [];
+        }
+        $this->writeViewVars($view, $this->startupViewVars);
+    }
+
+    /**
+     * Reads the variables stored on a view.
+     *
+     * Uses getVars() when the view has it, otherwise the $vars property Flight's own View uses.
+     *
+     * @param object $view View instance
+     *
+     * @return array<string, mixed>|null Null when the variables can't be read
+     */
+    protected function readViewVars(object $view): ?array
+    {
+        try {
+            if ($view instanceof View) {
+                // Flight's own View keeps them in a protected property
+                $read = \Closure::bind(function () {
+                    return $this->vars;
+                }, $view, View::class);
+                $vars = $read();
+                return is_array($vars) === true ? $vars : null;
+            }
+
+            if (method_exists($view, 'getVars') === true) {
+                $vars = $view->getVars();
+                return is_array($vars) === true ? $vars : null;
+            }
+
+            $read = \Closure::bind(function () {
+                return isset($this->vars) && is_array($this->vars) ? $this->vars : null;
+            }, $view, $view);
+            return $read();
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * Replaces the variables stored on a view.
+     *
+     * Uses setVars() when the view has it, otherwise the $vars property Flight's own View uses.
+     *
+     * @param object $view View instance
+     * @param array<string, mixed> $vars Variables to store
+     *
+     * @return void
+     */
+    protected function writeViewVars(object $view, array $vars): void
+    {
+        try {
+            if ($view instanceof View) {
+                $write = \Closure::bind(function (array $vars) {
+                    $this->vars = $vars;
+                }, $view, View::class);
+                $write($vars);
+                return;
+            }
+
+            if (method_exists($view, 'setVars') === true) {
+                $view->setVars($vars);
+                return;
+            }
+
+            $write = \Closure::bind(function (array $vars) {
+                if (isset($this->vars) && is_array($this->vars)) {
+                    $this->vars = $vars;
+                }
+            }, $view, $view);
+            $write($vars);
+        } catch (Throwable $e) {
+            // Custom view that keeps its variables somewhere else; leave it as it is.
+        }
+    }
+
     /**
      * Starts the framework.
      *

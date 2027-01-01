@@ -144,6 +144,13 @@ class Request
     public static bool $allowMethodOverride = true;
 
     /**
+     * Whether method override is only honored when the real request method is POST.
+     * Off by default so existing behavior holds. Controlled by the
+     * flight.method_override_post_only engine setting.
+     */
+    public static bool $methodOverridePostOnly = false;
+
+    /**
      * Stream path for where to pull the request body from
      */
     private string $stream_path = 'php://input';
@@ -282,13 +289,25 @@ class Request
     }
 
     /**
+     * Checks whether method override may be applied to the real request method.
+     *
+     * @param string $method Real request method from REQUEST_METHOD
+     *
+     * @return bool True when override is allowed for this method
+     */
+    protected static function isMethodOverrideAllowedFor(string $method): bool
+    {
+        return self::$methodOverridePostOnly === false || strtoupper($method) === 'POST';
+    }
+
+    /**
      * Gets the request method.
      */
     public static function getMethod(): string
     {
         $method = self::getVar('REQUEST_METHOD', 'GET');
 
-        if (self::$allowMethodOverride === true) {
+        if (self::$allowMethodOverride === true && self::isMethodOverrideAllowedFor($method) === true) {
             if (self::getVar('HTTP_X_HTTP_METHOD_OVERRIDE') !== '') {
                 $method = self::getVar('HTTP_X_HTTP_METHOD_OVERRIDE');
             } elseif (isset($_REQUEST['_method']) === true) {
@@ -608,7 +627,7 @@ class Request
         $file = [];
 
         // Parse multipart/form-data
-        $bodyParts = preg_split('/\R?-+' . preg_quote($boundary, '/') . '/s', $body);
+        $bodyParts = $this->splitMultipartBodyOnBoundary($body, $boundary);
         array_pop($bodyParts); // Remove last element (closing boundary or empty)
 
         $partsProcessed = 0;
@@ -717,6 +736,109 @@ class Request
 
         $this->data->setData($data);
         $this->files->setData($file);
+    }
+
+    /**
+     * Splits a multipart body on its boundary delimiters.
+     *
+     * Works the same way as preg_split('/\R?-+' . preg_quote($boundary, '/') . '/s', $body),
+     * but scans the body in linear time. That pattern backtracks quadratically on long runs
+     * of "-" when pcre.jit is off (GHSA-ww83-jcg2-hp98).
+     *
+     * A delimiter is one or more "-" followed by the boundary, plus one line break right
+     * before those dashes when there is one (\r\n, \n, \r, \f, \v or NEL).
+     *
+     * @param string $body The raw multipart request body content
+     * @param string $boundary The boundary string from the Content-Type header
+     *
+     * @return array<int, string> The body split on each delimiter
+     */
+    protected function splitMultipartBodyOnBoundary(string $body, string $boundary): array
+    {
+        $parts = [];
+        $partStart = 0;
+        $searchFrom = 0;
+        $boundaryLength = strlen($boundary);
+
+        $boundaryIsDashes = $boundaryLength > 0 && strspn($boundary, '-') === $boundaryLength;
+
+        while ($boundaryLength > 0 && ($found = strpos($body, $boundary, $searchFrom)) !== false) {
+            if ($boundaryIsDashes === true) {
+                // A boundary made only of dashes sits inside a longer run of dashes. The regex
+                // treats the whole run as one delimiter when it has at least one dash more than
+                // the boundary, so do the same here.
+                $runStart = $found;
+                while ($runStart > $partStart && $body[$runStart - 1] === '-') {
+                    $runStart--;
+                }
+                $runEnd = $found + $boundaryLength;
+                $bodyLength = strlen($body);
+                while ($runEnd < $bodyLength && $body[$runEnd] === '-') {
+                    $runEnd++;
+                }
+
+                if (($runEnd - $runStart) <= $boundaryLength) {
+                    // Not enough dashes for a delimiter
+                    $searchFrom = $runEnd;
+                    continue;
+                }
+
+                $delimiterStart = $this->skipLineBreakBefore($body, $runStart, $partStart);
+                $parts[] = substr($body, $partStart, $delimiterStart - $partStart);
+                $partStart = $runEnd;
+                $searchFrom = $runEnd;
+                continue;
+            }
+
+            // The delimiter needs at least one "-" right before the boundary
+            $dashStart = $found;
+            while ($dashStart > $partStart && $body[$dashStart - 1] === '-') {
+                $dashStart--;
+            }
+
+            if ($dashStart === $found) {
+                // No dash before it, so this is not a delimiter
+                $searchFrom = $found + 1;
+                continue;
+            }
+
+            $delimiterStart = $this->skipLineBreakBefore($body, $dashStart, $partStart);
+
+            $parts[] = substr($body, $partStart, $delimiterStart - $partStart);
+            $partStart = $found + $boundaryLength;
+            $searchFrom = $partStart;
+        }
+
+        $parts[] = (string) substr($body, $partStart);
+
+        return $parts;
+    }
+
+    /**
+     * Moves a delimiter start back over one line break right before it, like the \R? in the
+     * old split pattern, but not past the start of the current part.
+     *
+     * @param string $body The raw multipart request body content
+     * @param int $start Position the delimiter starts at
+     * @param int $partStart Start of the current part
+     *
+     * @return int The delimiter start, moved back over the line break if there is one
+     */
+    protected function skipLineBreakBefore(string $body, int $start, int $partStart): int
+    {
+        if ($start > $partStart) {
+            $before = $body[$start - 1];
+            if ($before === "\n") {
+                $start--;
+                if ($start > $partStart && $body[$start - 1] === "\r") {
+                    $start--;
+                }
+            } elseif ($before === "\r" || $before === "\f" || $before === "\v" || $before === "\x85") {
+                $start--;
+            }
+        }
+
+        return $start;
     }
 
     /**
