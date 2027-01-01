@@ -222,6 +222,7 @@ class Engine
         $this->set('flight.content_length', true);
         $this->set('flight.v2.output_buffering', false);
         $this->set('flight.allow_method_override', true);
+        $this->set('flight.method_override_post_only', false);
 
         // Startup configuration
         $this->before('start', function () use ($self) {
@@ -244,12 +245,28 @@ class Engine
             // Assign the static on the class first — do not call request() before this,
             // or Request's constructor caches the method while the flag is still the default (true).
             Request::$allowMethodOverride = (bool) $self->get('flight.allow_method_override');
+            Request::$methodOverridePostOnly = (bool) $self->get('flight.method_override_post_only');
 
             // If a Request was already built earlier (common: apps touch request() before start)
             // while override was still enabled, refresh the cached verb when override is off
             // and an override input is present. When no override input exists, leave any
             // intentional manual method assignment alone.
             if (Request::$allowMethodOverride === false) {
+                $hasOverrideInput = Request::getVar('HTTP_X_HTTP_METHOD_OVERRIDE') !== ''
+                    || isset($_REQUEST['_method']);
+                if ($hasOverrideInput === true) {
+                    $request = $self->request();
+                    $request->method = Request::getMethod();
+                }
+            }
+
+            // Same idea when override is only honored for POST: a Request built before start()
+            // may have cached an overridden verb for a GET, so refresh it from the real method.
+            if (
+                Request::$allowMethodOverride === true
+                && Request::$methodOverridePostOnly === true
+                && strtoupper(Request::getVar('REQUEST_METHOD', 'GET')) !== 'POST'
+            ) {
                 $hasOverrideInput = Request::getVar('HTTP_X_HTTP_METHOD_OVERRIDE') !== ''
                     || isset($_REQUEST['_method']);
                 if ($hasOverrideInput === true) {

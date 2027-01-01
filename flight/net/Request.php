@@ -144,6 +144,13 @@ class Request
     public static bool $allowMethodOverride = true;
 
     /**
+     * Whether method override is only honored when the real request method is POST.
+     * Off by default so existing behavior holds. Controlled by the
+     * flight.method_override_post_only engine setting.
+     */
+    public static bool $methodOverridePostOnly = false;
+
+    /**
      * Stream path for where to pull the request body from
      */
     private string $stream_path = 'php://input';
@@ -282,13 +289,25 @@ class Request
     }
 
     /**
+     * Checks whether method override may be applied to the real request method.
+     *
+     * @param string $method Real request method from REQUEST_METHOD
+     *
+     * @return bool True when override is allowed for this method
+     */
+    protected static function isMethodOverrideAllowedFor(string $method): bool
+    {
+        return self::$methodOverridePostOnly === false || strtoupper($method) === 'POST';
+    }
+
+    /**
      * Gets the request method.
      */
     public static function getMethod(): string
     {
         $method = self::getVar('REQUEST_METHOD', 'GET');
 
-        if (self::$allowMethodOverride === true) {
+        if (self::$allowMethodOverride === true && self::isMethodOverrideAllowedFor($method) === true) {
             if (self::getVar('HTTP_X_HTTP_METHOD_OVERRIDE') !== '') {
                 $method = self::getVar('HTTP_X_HTTP_METHOD_OVERRIDE');
             } elseif (isset($_REQUEST['_method']) === true) {
