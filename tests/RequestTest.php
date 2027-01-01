@@ -75,6 +75,40 @@ class RequestTest extends TestCase
         $this->assertEquals('/subdir', $request->base);
     }
 
+    public function testScriptNameInUrl(): void
+    {
+        $_SERVER['REQUEST_URI'] = '/my-script.php/api/users/123?id=1';
+        $_SERVER['SCRIPT_NAME'] = '/my-script.php';
+
+        $request = new Request();
+
+        $this->assertEquals('/api/users/123?id=1', $request->url);
+        $this->assertEquals('/my-script.php', $request->base);
+        $this->assertEquals(1, $request->query->id);
+    }
+
+    public function testScriptNameInUrlInSubdirectory(): void
+    {
+        $_SERVER['REQUEST_URI'] = '/sub%20dir/my-script.php/api/users/123';
+        $_SERVER['SCRIPT_NAME'] = '/sub dir/my-script.php';
+
+        $request = new Request();
+
+        $this->assertEquals('/api/users/123', $request->url);
+        $this->assertEquals('/sub%20dir/my-script.php', $request->base);
+    }
+
+    public function testScriptNameInUrlWithoutPath(): void
+    {
+        $_SERVER['REQUEST_URI'] = '/my-script.php?id=1';
+        $_SERVER['SCRIPT_NAME'] = '/my-script.php';
+
+        $request = new Request();
+
+        $this->assertEquals('/my-script.php?id=1', $request->url);
+        $this->assertEquals('/', $request->base);
+    }
+
     public function testQueryParameters(): void
     {
         $_SERVER['REQUEST_URI'] = '/page?id=1&name=bob';

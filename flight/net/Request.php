@@ -17,7 +17,7 @@ use flight\util\Collection;
  * The default request properties are:
  *
  *   - **url** - The URL being requested
- *   - **base** - The parent subdirectory of the URL
+ *   - **base** - The parent subdirectory of the URL, including the script name if the URL contains it
  *   - **method** - The request method (GET, POST, PUT, DELETE)
  *   - **referrer** - The referrer URL
  *   - **ip** - IP address of the client
@@ -44,7 +44,7 @@ class Request
     public string $url;
 
     /**
-     * Parent subdirectory of the URL
+     * Parent subdirectory of the URL, including the script name if the URL contains it
      */
     public string $base;
 
@@ -181,11 +181,12 @@ class Request
             if (strpos($url, '@') !== false) {
                 $url = str_replace('@', '%40', $url);
             }
-            $base = $this->getVar('SCRIPT_NAME', '');
-            if (strpos($base, ' ') !== false || strpos($base, '\\') !== false) {
-                $base = str_replace(['\\', ' '], ['/', '%20'], $base);
+            $script = $this->getVar('SCRIPT_NAME', '');
+            if (strpos($script, ' ') !== false || strpos($script, '\\') !== false) {
+                $script = str_replace(['\\', ' '], ['/', '%20'], $script);
             }
-            $base = dirname($base);
+            // Without URL rewriting the script itself is part of the URL (/script.php/users/1)
+            $base = strpos($url, $script . '/') === 0 ? $script : dirname($script);
             if ($base === '\\') {
                 $base = '/'; // @codeCoverageIgnore
             }
