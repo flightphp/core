@@ -862,6 +862,11 @@ class Request
             [$headerKey, $headerValue] = explode(':', $headerLine, 2);
             $headerKey = strtolower(trim($headerKey));
             $headerValue = trim($headerValue);
+            if ($headerKey === 'content-type') {
+                // Keep only the media type and drop parameters such as charset, like PHP does for $_FILES
+                $headers[$headerKey] = trim(explode(';', $headerValue, 2)[0]);
+                continue;
+            }
             if (strpos($headerValue, ';') !== false) {
                 $headers[$headerKey] = [];
                 foreach (explode(';', $headerValue) as $hvPart) {
